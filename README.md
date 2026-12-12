@@ -18,8 +18,8 @@ Fork 仓库
 -> 把 Secrets 和 Variables 填到 GitHub
 -> Actions 里运行 check_config
 -> Actions 里运行 dry_run
--> Actions 里运行 run
 -> 把 DRY_RUN 改成 False
+-> Actions 里运行 run
 ```
 
 `check_config` 只检查配置。  
@@ -209,7 +209,7 @@ Settings -> Secrets and variables -> Actions -> Variables
 | `SLEEP_GAP` | `5` | 多账号时每个账号之间间隔几秒 |
 | `USE_CONCURRENT` | `False` | 是否并发执行，新手先关掉 |
 | `DRY_RUN` | `True` | 第一次先试运行，不真正提交步数 |
-| `RANDOM_DELAY_MINUTES` | `50` | 定时运行前随机等待 0 到 50 分钟 |
+| `RANDOM_DELAY_MINUTES` | `50` | 定时运行前随机等待的分钟数上限，支持 0 到 50，填 0 可关闭 |
 
 `FIXED_STEP` 可以先不填。只有固定步数模式才需要它。
 
@@ -242,15 +242,15 @@ Actions
 
 | mode | 作用 |
 | --- | --- |
-| `check_config` | 只检查配置，不登录、不刷步数 |
-| `dry_run` | 登录并计算步数，但不真正提交 |
-| `run` | 正式运行，会提交步数 |
+| `check_config` | 只检查配置 |
+| `dry_run` | 验证登录并计算步数，跳过步数提交、缓存写回和通知 |
+| `run` | 按生效配置执行，`DRY_RUN=False` 时提交步数 |
 
 推荐运行顺序：
 
 1. 先运行 `check_config`。
 2. 成功后运行 `dry_run`。
-3. 再运行 `run`。
+3. 准备正式提交时，将生效配置中的 `DRY_RUN` 改成 `False`，再运行 `run`。
 
 ## 第六步：查看日志
 
@@ -276,11 +276,11 @@ DRY_RUN 已开启：会验证登录并计算步数，但不会提交步数
 执行账号总数：1，成功：1，失败：0
 ```
 
-如果 `run` 成功，会看到本次步数和成功数量。
+`Run MiMotion` 的摘要会显示北京时间日期、试运行或正式运行模式，以及成功和失败账号数。全部账号失败会标红，部分账号失败会列在摘要中。正式提交只要有一个账号收到接口成功确认，运行记录就会出现 `Record successful step submission`。
 
 ## 第七步：正式开启定时刷步
 
-确认 `run` 成功后，回到 Variables 页面，把：
+确认 `dry_run` 通过后，将生效配置中的：
 
 ```text
 DRY_RUN=True
@@ -292,7 +292,7 @@ DRY_RUN=True
 DRY_RUN=False
 ```
 
-这样以后定时任务就会正式提交步数。
+新手模式在 Variables 页面修改，高级模式在 `CONFIG` Secret 中修改。定时任务会应用同一份配置，也可以手动运行一次 `run` 验证。
 
 默认大约每天这些北京时间运行：
 
@@ -305,7 +305,17 @@ DRY_RUN=False
 22:25
 ```
 
-每次触发后还会随机等待 0 到 50 分钟，所以实际时间会稍微后移。
+定时触发后默认随机等待 0 到 50 分钟。等待和处理共用 90 分钟任务预算。每次开始运行 Python 时确定北京时间业务日期，供本次全部账号使用。
+
+### 在工作流外检查最近一次提交
+
+可在另一台机器或独立调度器上运行下面的检查。它查询默认分支的 Actions 记录，确认最近 24 小时内至少有一个账号通过定时任务完成正式提交。公开仓库可匿名查询，私有仓库使用有权读取 Actions 的 `GH_TOKEN` 或 `GITHUB_TOKEN`。
+
+```bash
+python tools/check_recent_submission.py owner/repo --hours 24 --scheduled-only
+```
+
+省略 `--scheduled-only` 时，手动正式运行的成功记录也会计入。退出码 `0` 表示找到正式提交成功的记录，`1` 表示检查窗口内没有匹配的记录，`2` 表示参数无效，`3` 表示查询未完成。部署新版工作流后的正式运行才会产生这个成功标记。
 
 ## 如何停止
 
@@ -381,11 +391,12 @@ Name: ZEPP_PASSWORD
 Secret: 密码1#密码2#密码3
 ```
 
-注意三点：
+填写时请遵循以下规则。
 
 1. 账号之间用英文 `#` 分隔。
 2. 密码之间也用英文 `#` 分隔。
 3. 账号和密码数量必须一样，顺序也要对应。
+4. 每个账号只填写一次。同一个手机号的普通格式和 `+86` 格式会被识别为同一个账号。
 
 例子：
 
@@ -438,11 +449,11 @@ PushPlus 推送：
 
 它只是通知你“成功了”或“失败了”。不配置 PushPlus，不影响刷步数。
 
-如果配置了 PushPlus，每次 `dry_run`、`run` 或定时任务结束后，会推送类似：
+如果配置了 PushPlus，正式运行结束后会通过 HTTPS 推送类似的摘要：
 
 ```text
 执行账号总数：1，成功：1，失败：0
-账号：181****.com 刷步数成功，结果：修改步数：xxxxx，接口返回：success
+账号：181****.com 刷步数成功，结果：提交步数：xxxxx，结果：success
 ```
 
 如果设置了 Variable：
@@ -451,7 +462,7 @@ PushPlus 推送：
 PUSH_PLUS_HOUR=22
 ```
 
-就只会在北京时间 22 点这个小时推送。不设置则每次运行结束都推送。
+定时任务按计划的北京时间小时筛选通知。上面的设置对应 22:25 这一档，即使任务延迟到 23:00 后启动也会推送。手动和本地运行按 Python 启动时的北京时间小时判断。留空时每次正式运行结束都推送。
 
 ## 步数模式
 
@@ -554,7 +565,7 @@ python main.py --dry-run
 
 ### 第一次运行提示 token 解密失败？
 
-通常是仓库里的 `encrypted_tokens.data` 不是用你的 `AES_KEY` 生成的。第一次遇到可以忽略，成功登录后会重新生成。
+通常是仓库里的 `encrypted_tokens.data` 使用了其他密钥。正式运行中成功获取令牌后会重新生成缓存，登录失败则保留原文件。现有 AES-CBC 缓存可以继续读取，缓存下次更新时会写成带认证的 AES-GCM 格式。
 
 ### 出现 429 怎么办？
 
@@ -569,7 +580,7 @@ python main.py --dry-run
 
 旧版本通过修改 workflow 文件来随机下一次运行时间，所以需要 PAT。
 
-现在改成了“定时触发后随机等待”，不再修改 workflow 文件。保存 `encrypted_tokens.data` 使用 GitHub 自带的 `GITHUB_TOKEN` 就够了。
+保存 `encrypted_tokens.data` 使用 GitHub 自带的 `GITHUB_TOKEN`。同一仓库的定时任务、手动正式运行和试运行串行执行。出现积压时，GitHub 保留正在运行的任务和最新的一个排队任务。`check_config` 单独执行，它可以在其他任务运行时检查配置。默认分支从远端读取最新缓存，只有令牌数据变化才提交。推送时遇到普通代码提交会重试，遇到远端缓存已被其他写入者替换会报告冲突。
 
 ## 文件说明
 
@@ -583,6 +594,7 @@ python main.py --dry-run
 | `util/aes_help.py` | AES 加密和解密 |
 | `.github/workflows/run.yml` | GitHub Actions 主任务 |
 | `encrypted_tokens.data` | 加密后的 token 缓存 |
+| `tools/check_recent_submission.py` | 供独立调度器检查最近一次正式提交 |
 
 ## 参考与致谢
 

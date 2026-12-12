@@ -2,7 +2,12 @@ name: MiMotion
 
 on:
   schedule:
-    - cron: '25 1,7,10,12,14,23 * * *'
+    - cron: '25 1 * * *'
+    - cron: '25 7 * * *'
+    - cron: '25 10 * * *'
+    - cron: '25 12 * * *'
+    - cron: '25 14 * * *'
+    - cron: '25 23 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -18,27 +23,52 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  # Config checks must not replace a pending account run.
+  group: >-
+    ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'check_config'
+      && format('mimotion-check-{0}', github.run_id) || 'mimotion' }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout codes
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.10"
 
-      - name: Random delay for scheduled runs
+      - name: Set scheduled hour and apply random delay
         if: github.event_name == 'schedule'
+        env:
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+          RANDOM_DELAY_MINUTES: ${{ vars.RANDOM_DELAY_MINUTES }}
         run: |
-          max_minutes="${{ vars.RANDOM_DELAY_MINUTES }}"
-          if [ -z "$max_minutes" ]; then
-            max_minutes=50
+          if [[ ! "$SCHEDULE_CRON" =~ ^[0-9]{1,2}\ ([0-9]{1,2})\ \*\ \*\ \*$ ]]; then
+            echo '::error::Expected a daily schedule with one UTC hour.'
+            exit 1
           fi
-          if [ "$max_minutes" -gt 0 ]; then
+          utc_hour=$(( 10#${BASH_REMATCH[1]} ))
+          if (( utc_hour > 23 )); then
+            echo '::error::The scheduled UTC hour must be between 0 and 23.'
+            exit 1
+          fi
+          printf 'MIMOTION_SCHEDULED_HOUR=%s\n' "$(( (utc_hour + 8) % 24 ))" >> "$GITHUB_ENV"
+
+          max_minutes="${RANDOM_DELAY_MINUTES:-50}"
+          if [[ ! "$max_minutes" =~ ^[0-9]{1,2}$ ]] || (( 10#$max_minutes > 50 )); then
+            echo '::error::RANDOM_DELAY_MINUTES must be an integer from 0 to 50.'
+            exit 1
+          fi
+          max_minutes=$(( 10#$max_minutes ))
+          if (( max_minutes > 0 )); then
             delay_seconds=$(( RANDOM % (max_minutes * 60 + 1) ))
             echo "Scheduled run will wait ${delay_seconds}s before starting."
             sleep "$delay_seconds"
@@ -48,6 +78,26 @@ jobs:
 
       - name: Install dependencies
         run: pip3 install -r requirements.txt
+
+      - name: Load latest encrypted tokens
+        id: token_cache
+        if: >-
+          ${{ inputs.mode != 'check_config' && (github.event_name == 'schedule'
+            || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event_name == 'schedule' && github.ref_name || github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --no-tags --depth=1 origin "refs/heads/$DEFAULT_BRANCH"
+          cache_blob=$(git rev-parse --verify --quiet FETCH_HEAD:encrypted_tokens.data || true)
+          if [[ -n "$cache_blob" ]]; then
+            git cat-file blob "$cache_blob" > "$RUNNER_TEMP/mimotion-token.data"
+            mv -T -- "$RUNNER_TEMP/mimotion-token.data" encrypted_tokens.data
+          else
+            rm -f -- encrypted_tokens.data
+          fi
+          printf 'base_blob=%s\n' "$cache_blob" >> "$GITHUB_OUTPUT"
 
       - name: Check config
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'check_config'
@@ -69,6 +119,7 @@ jobs:
         run: python3 main.py --check-config
 
       - name: Run MiMotion
+        id: motion
         if: github.event_name == 'schedule' || inputs.mode != 'check_config'
         env:
           CONFIG: ${{ secrets.CONFIG }}
@@ -88,15 +139,69 @@ jobs:
           FORCE_DRY_RUN: ${{ inputs.mode == 'dry_run' && 'true' || '' }}
         run: python3 main.py
 
+      - name: Record successful step submission
+        if: >-
+          ${{ !cancelled() && (github.event_name == 'schedule' || inputs.mode == 'run')
+            && fromJSON(steps.motion.outputs.submitted_count || '0') > 0 }}
+        env:
+          SUBMITTED_COUNT: ${{ steps.motion.outputs.submitted_count }}
+        run: printf '%s account(s) submitted steps successfully.\n' "$SUBMITTED_COUNT"
+
       - name: Persist encrypted tokens
-        if: github.event_name == 'schedule' || inputs.mode == 'run'
+        if: >-
+          ${{ !cancelled() && steps.token_cache.outcome == 'success'
+            && (steps.motion.outcome == 'success' || steps.motion.outcome == 'failure')
+            && (github.event_name == 'schedule' || inputs.mode == 'run') }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event_name == 'schedule' && github.ref_name || github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_CACHE_BLOB: ${{ steps.token_cache.outputs.base_blob }}
         run: |
-          git config user.name github-actions
-          git config user.email github-actions@users.noreply.github.com
-          git add encrypted_tokens.data
-          if git diff --cached --quiet; then
-            echo "No token changes to persist."
-          else
-            git commit -m "persist encrypted tokens"
-            git push
+          cache_path=encrypted_tokens.data
+          if [[ ! -s "$cache_path" ]]; then
+            echo 'No encrypted token cache to persist.'
+            exit 0
           fi
+          new_blob=$(git hash-object --no-filters -w -- "$cache_path")
+          if [[ "$new_blob" == "$BASE_CACHE_BLOB" ]]; then
+            echo 'No token changes to persist.'
+            exit 0
+          fi
+
+          git_authenticated() {
+            git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
+          }
+
+          scratch_dir=$(mktemp -d "$RUNNER_TEMP/mimotion-token-index.XXXXXXXX")
+          export GIT_INDEX_FILE="$scratch_dir/index"
+          trap 'rm -f -- "$GIT_INDEX_FILE"; rmdir -- "$scratch_dir"' EXIT
+          branch_ref="refs/heads/$DEFAULT_BRANCH"
+          for attempt in 1 2 3; do
+            git_authenticated fetch --no-tags --depth=1 origin "$branch_ref"
+            remote_tip=$(git rev-parse FETCH_HEAD)
+            remote_blob=$(git rev-parse --verify --quiet "${remote_tip}:$cache_path" || true)
+            if [[ "$remote_blob" == "$new_blob" ]]; then
+              echo 'Token changes already persisted.'
+              exit 0
+            fi
+            if [[ "$remote_blob" != "$BASE_CACHE_BLOB" ]]; then
+              echo '::error::The remote token cache changed during the run.'
+              exit 1
+            fi
+
+            # Build the cache-only commit on the remote tip without touching the checkout.
+            git read-tree "$remote_tip"
+            git update-index --add --cacheinfo "100644,$new_blob,$cache_path"
+            new_tree=$(git write-tree)
+            new_commit=$(git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+              commit-tree "$new_tree" -p "$remote_tip" -m 'persist encrypted tokens')
+            if git_authenticated push origin "$new_commit:$branch_ref"; then
+              exit 0
+            fi
+            if (( attempt < 3 )); then
+              echo 'Token push failed. Fetching the latest branch before retrying.'
+              sleep "$attempt"
+            fi
+          done
+          echo '::error::Unable to persist the encrypted token cache after three attempts.'
+          exit 1

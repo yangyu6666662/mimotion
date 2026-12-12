@@ -7,6 +7,9 @@ HM_AES_KEY = b'xeNtBVqzDc6tuNTh'  # 16 bytes
 HM_AES_IV = b'MAAAYAAAAAAAAABg'  # 16 bytes
 
 AES_BLOCK_SIZE = AES.block_size  # 16
+TOKEN_CACHE_HEADER = b"MIMOTION-TOKENS\x01"
+TOKEN_CACHE_NONCE_SIZE = 12
+TOKEN_CACHE_TAG_SIZE = 16
 
 
 def _pkcs7_pad(data: bytes) -> bytes:
@@ -91,3 +94,29 @@ def decrypt_data(data: bytes, key: bytes, iv: bytes | None = None) -> bytes:
     cipher = AES.new(key, AES.MODE_CBC, iv)
     decrypted_padded = cipher.decrypt(ciphertext)
     return _pkcs7_unpad(decrypted_padded)
+
+
+def encrypt_token_cache(plain: bytes, key: bytes) -> bytes:
+    _validate_key(key)
+    nonce = get_random_bytes(TOKEN_CACHE_NONCE_SIZE)
+    cipher = AES.new(key, AES.MODE_GCM, nonce=nonce, mac_len=TOKEN_CACHE_TAG_SIZE)
+    cipher.update(TOKEN_CACHE_HEADER)
+    ciphertext, tag = cipher.encrypt_and_digest(plain)
+    return TOKEN_CACHE_HEADER + nonce + tag + ciphertext
+
+
+def decrypt_token_cache(data: bytes, key: bytes) -> bytes:
+    if not data.startswith(TOKEN_CACHE_HEADER):
+        return decrypt_data(data, key)
+
+    _validate_key(key)
+    nonce_start = len(TOKEN_CACHE_HEADER)
+    tag_start = nonce_start + TOKEN_CACHE_NONCE_SIZE
+    ciphertext_start = tag_start + TOKEN_CACHE_TAG_SIZE
+    if len(data) < ciphertext_start:
+        raise ValueError("invalid token cache length")
+    nonce = data[nonce_start:tag_start]
+    tag = data[tag_start:ciphertext_start]
+    cipher = AES.new(key, AES.MODE_GCM, nonce=nonce, mac_len=TOKEN_CACHE_TAG_SIZE)
+    cipher.update(TOKEN_CACHE_HEADER)
+    return cipher.decrypt_and_verify(data[ciphertext_start:], tag)
