@@ -30,6 +30,7 @@ SIMPLE_ENV_KEYS = {
     "PWD": "ZEPP_PASSWORD",
     "MIN_STEP": "MIN_STEP",
     "MAX_STEP": "MAX_STEP",
+    "MIN_SUBMISSION_STEP": "MIN_SUBMISSION_STEP",
     "STEP_MODE": "STEP_MODE",
     "FIXED_STEP": "FIXED_STEP",
     "PUSH_PLUS_TOKEN": "PUSH_PLUS_TOKEN",
@@ -119,6 +120,10 @@ def resolve_step_plan(_config: dict):
     if mode not in ("random", "fixed"):
         raise ConfigError("STEP_MODE 只支持 random 或 fixed")
 
+    submission_floor = get_int_value_default(_config, "MIN_SUBMISSION_STEP", 0)
+    if submission_floor < 0:
+        raise ConfigError("MIN_SUBMISSION_STEP 必须是非负整数")
+
     if mode == "fixed":
         raw_step = _config.get("FIXED_STEP", _config.get("STEP"))
         if raw_step in (None, ""):
@@ -126,12 +131,16 @@ def resolve_step_plan(_config: dict):
         step = parse_int(raw_step, "FIXED_STEP")
         if step < 0:
             raise ConfigError("FIXED_STEP 必须是非负整数")
+        if step < submission_floor:
+            raise ConfigError("FIXED_STEP 不能小于 MIN_SUBMISSION_STEP")
         return mode, step, step, step
 
+    if submission_floor > get_int_value_default(_config, "MAX_STEP", 25000):
+        raise ConfigError("MIN_SUBMISSION_STEP 不能大于 MAX_STEP")
     min_value, max_value = get_min_max_by_time()
     if min_value > max_value:
         raise ConfigError("当前计算出的步数范围不正确，请检查 MIN_STEP/MAX_STEP")
-    return mode, None, min_value, max_value
+    return mode, None, max(min_value, submission_floor), max(max_value, submission_floor)
 
 
 def generate_step(min_step_value, max_step_value):

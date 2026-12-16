@@ -205,6 +205,7 @@ Settings -> Secrets and variables -> Actions -> Variables
 | --- | --- | --- |
 | `MIN_STEP` | `18000` | 随机模式的最小步数 |
 | `MAX_STEP` | `25000` | 随机模式的最大步数 |
+| `MIN_SUBMISSION_STEP` | `8001`（可选） | 每次提交的最低步数，默认 `0`。填 `8001` 可保证提交值大于 `8000` |
 | `STEP_MODE` | `random` | 步数模式，先用随机模式 |
 | `SLEEP_GAP` | `5` | 多账号时每个账号之间间隔几秒 |
 | `USE_CONCURRENT` | `False` | 是否并发执行，新手先关掉 |
@@ -294,9 +295,9 @@ DRY_RUN=False
 
 新手模式在 Variables 页面修改，高级模式在 `CONFIG` Secret 中修改。定时任务会应用同一份配置，也可以手动运行一次 `run` 验证。
 
-工作流每天按北京时间每小时第 25 分钟触发，覆盖 00:25 到 23:25 共 24 个时段。定时计划持续重复，GitHub 排队可能使实际启动时间延后。
+工作流每天按北京时间 **09:25、15:25、18:25、22:25** 触发。定时计划没有设置结束日期，GitHub 排队可能使实际启动时间延后。
 
-定时触发后默认随机等待 0 到 50 分钟。等待和处理共用 360 分钟上限，这是 GitHub 托管 runner 的单任务上限。每次任务完成后自动结束。每次开始运行 Python 时确定北京时间业务日期，供本次全部账号使用。[GitHub Actions 用量限制](https://docs.github.com/en/actions/reference/limits)
+定时触发后默认随机等待 0 到 50 分钟。每次任务的等待与处理共用 90 分钟上限。每次开始运行 Python 时确定北京时间业务日期，供本次全部账号使用。
 
 公开仓库连续 60 天没有活动时，GitHub 会自动停用定时工作流。[GitHub 定时工作流说明](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
@@ -469,7 +470,7 @@ MIN_STEP=18000
 MAX_STEP=25000
 ```
 
-脚本会根据北京时间缩放步数范围。越接近 22:00，随机范围越接近完整的 `MIN_STEP` 到 `MAX_STEP`。
+脚本会根据北京时间缩放步数范围。越接近 22:00，随机范围越接近完整的 `MIN_STEP` 到 `MAX_STEP`。设置 `MIN_SUBMISSION_STEP` 后，缩放结果中低于该值的边界会提高到该值。`MIN_SUBMISSION_STEP` 必须是非负整数，且不超过 `MAX_STEP`。
 
 ### fixed：固定模式
 
@@ -480,7 +481,7 @@ STEP_MODE=fixed
 FIXED_STEP=20000
 ```
 
-固定模式下，`MIN_STEP` 和 `MAX_STEP` 不参与计算。
+固定模式使用 `FIXED_STEP`，它必须大于或等于 `MIN_SUBMISSION_STEP`。
 
 ## 高级配置：CONFIG
 
@@ -511,6 +512,8 @@ CONFIG
 ```
 
 如果同时配置了 `CONFIG` 和新手模式的 `ZEPP_USER` / `ZEPP_PASSWORD`，脚本会优先使用 `CONFIG`。
+
+使用 `CONFIG` 时，可在其 JSON 内设置 `MIN_SUBMISSION_STEP`。省略该项时，默认下限为 `0`。
 
 ## 本地调试，可选
 

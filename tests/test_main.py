@@ -76,6 +76,43 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.output.read_text(), "submitted_count=1\n")
         self.assertIn("正式运行", self.summary.read_text(encoding="utf-8"))
 
+    def test_repository_step_floor_applies_to_morning_submission(self):
+        self.write_legacy_cache()
+        self.env.update(
+            ZEPP_USER=self.account,
+            ZEPP_PASSWORD="test-password",
+            MIN_STEP="9000",
+            MAX_STEP="33000",
+            MIN_SUBMISSION_STEP="8001",
+        )
+        start_time = pytz.timezone("Asia/Shanghai").localize(datetime(2026, 12, 16, 9, 25))
+        with (
+            patch.object(main, "get_beijing_time", return_value=start_time),
+            patch.object(main.zeppHelper, "check_app_token", return_value=(True, None)),
+            patch.object(main.zeppHelper, "post_fake_brand_data", return_value=(True, "success")) as post,
+            patch.object(main.random, "randint", side_effect=lambda lower, upper: lower) as pick_step,
+        ):
+            main.init_runtime()
+            self.assertEqual(main.execute(), 0)
+
+        pick_step.assert_called_once_with(8001, 14125)
+        self.assertEqual(post.call_args.args[0], "8001")
+
+    def test_step_floor_provides_valid_range_just_after_midnight(self):
+        self.config.update(MIN_STEP=9000, MAX_STEP=33000, MIN_SUBMISSION_STEP=8001)
+        self.init_at(datetime(2026, 12, 16, 16, 0))
+        self.assertEqual((main.min_step, main.max_step), (8001, 8001))
+
+    def test_step_plan_rejects_an_impossible_submission_floor(self):
+        cases = [
+            ({"STEP_MODE": "random", "MAX_STEP": 8000, "MIN_STEP": 0}, "MAX_STEP"),
+            ({"STEP_MODE": "fixed", "FIXED_STEP": 8000}, "FIXED_STEP"),
+        ]
+        for options, label in cases:
+            with self.subTest(mode=options["STEP_MODE"]):
+                with self.assertRaisesRegex(main.ConfigError, label):
+                    main.resolve_step_plan({**options, "MIN_SUBMISSION_STEP": 8001})
+
     def test_transient_token_check_stops_auth_fallback_and_keeps_cache(self):
         legacy = self.write_legacy_cache()
         self.init_at(datetime(2026, 12, 9, 23, 30))
