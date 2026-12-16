@@ -294,18 +294,11 @@ DRY_RUN=False
 
 新手模式在 Variables 页面修改，高级模式在 `CONFIG` Secret 中修改。定时任务会应用同一份配置，也可以手动运行一次 `run` 验证。
 
-默认大约每天这些北京时间运行：
+工作流每天按北京时间每小时第 25 分钟触发，覆盖 00:25 到 23:25 共 24 个时段。定时计划持续重复，GitHub 排队可能使实际启动时间延后。
 
-```text
-07:25
-09:25
-15:25
-18:25
-20:25
-22:25
-```
+定时触发后默认随机等待 0 到 50 分钟。等待和处理共用 360 分钟上限，这是 GitHub 托管 runner 的单任务上限。每次任务完成后自动结束。每次开始运行 Python 时确定北京时间业务日期，供本次全部账号使用。[GitHub Actions 用量限制](https://docs.github.com/en/actions/reference/limits)
 
-定时触发后默认随机等待 0 到 50 分钟。等待和处理共用 90 分钟任务预算。每次开始运行 Python 时确定北京时间业务日期，供本次全部账号使用。
+公开仓库连续 60 天没有活动时，GitHub 会自动停用定时工作流。[GitHub 定时工作流说明](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
 ### 在工作流外检查最近一次提交
 
